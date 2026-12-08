@@ -340,6 +340,134 @@ def get_vn_vs_mass(fitConfigFileName, cutsetFileName, inFileName, batch, isMulti
     pads = []
     legends = []
     pullHistos = []
+    def _draw_mass_panel(iPt, massMin, massMax, pad):
+        """Draw the standard mass panel (identical to the mass+v2 figure upper half)."""
+        pad.cd()
+        hMassForFit[iPt].GetYaxis().SetRangeUser(0., 1.9*hMassForFit[iPt].GetMaximum())
+        hMassForFit[iPt].GetYaxis().SetMaxDigits(3)
+        hMassForFit[iPt].GetXaxis().SetRangeUser(massMin, massMax)
+        hMassForFit[iPt].GetXaxis().SetLabelSize(0)
+        hMassForFit[iPt].GetXaxis().SetTitleSize(0)
+        hMassForFit[iPt].GetYaxis().SetLabelSize(0.045)
+        hMassForFit[iPt].GetYaxis().SetTitleSize(0.050)
+        hMassForFit[iPt].GetYaxis().SetTitleOffset(1.5)
+        hMassForFit[iPt].Draw('E')
+        fSgnFuncMass[iPt].Draw('fc same')
+        fBkgFuncMass[iPt].Draw('same')
+        fTotFuncMass[iPt].Draw('same')
+
+        legend = ROOT.TLegend(0.62, 0.60, 0.89, 0.85)
+        legend.SetBorderSize(0)
+        legend.SetFillStyle(1001)
+        legend.SetTextSize(0.026)
+        legend.SetMargin(0.25)
+
+        if useTemplatesPtBin:
+            fMassTemplFuncts[iPt] = vnRes[iPt]['fMassTemplFuncts']
+            hTemplOverSgn.SetBinContent(iPt+1, vnFitter[iPt].GetTemplOverSig())
+            if configfit.get('DrawSingleTempls'):
+                # Draw every template function returned by the fitter, in the
+                # same order as templ_chn_names (works both for one template
+                # per channel and for the combined "total bkg" template).
+                for iTempl, templFunc in enumerate(fMassTemplFuncts[iPt]):
+                    templName = (templ_chn_names[iTempl] if iTempl < len(templ_chn_names)
+                                 else f'Templ{iTempl}')
+                    templFunc.SetLineColor(templColors.get(templName, ROOT.kMagenta))
+                    templFunc.SetLineStyle(2)
+                    templFunc.SetLineWidth(2)
+                    templFunc.Draw('same')
+                    legend.AddEntry(templFunc, templLabels.get(templName, templName), 'l')
+
+        legend.AddEntry(fBkgFuncMass[iPt], 'Comb. background', 'l')
+        legend.AddEntry(fSgnFuncMass[iPt], decay, 'f')
+        legend.AddEntry(fTotFuncMass[iPt], 'Total fit function', 'l')
+        legend.AddEntry(hMassForFit[iPt], 'Data', 'pe')
+        legend.Draw()
+        legends.append(legend)
+
+        if secPeak:
+            fMassSecPeakFunc[-1].Draw('fc same')
+        if useRefl:
+            fMassBkgRflFunc[iPt].Draw('same')
+            hRefl[iPt].Draw('same')
+            latex.DrawLatex(0.22, 0.20, f'RoverS = {SoverR:.2f}')
+
+        latex.DrawLatex(0.22, 0.80, f'#mu = {vnRes[iPt]["mean"]:.3f} #pm {vnRes[iPt]["meanUnc"]:.3f} GeV/c^{2}')
+        latex.DrawLatex(0.22, 0.75, f'#sigma = {vnRes[iPt]["sigma"]:.3f} #pm {vnRes[iPt]["sigmaUnc"]:.3f} GeV/c^{2}')
+        latex.DrawLatex(0.22, 0.70, f'S = {vnRes[iPt]["ry"]:.0f} #pm {vnRes[iPt]["ryUnc"]:.0f}')
+        latex.DrawLatex(0.22, 0.65, f'S/B (3#sigma) = {vnRes[iPt]["ry"]/vnRes[iPt]["bkg"]:.2f}')
+        latex.DrawLatex(0.22, 0.60, f'Signif. (3#sigma) = {round(vnRes[iPt]["signif"], 2)}')
+        if secPeak:
+            latex.DrawLatex(0.22, 0.55,
+                            f'#mu ({secPeakLabel}) = {vnRes[iPt]["secPeakMeanMass"]:.3f} #pm {vnRes[iPt]["secPeakMeanMassUnc"]:.3f} GeV/c^{2}')
+            latex.DrawLatex(0.22, 0.50,
+                            f'#sigma ({secPeakLabel}) = {vnRes[iPt]["secPeakSigmaMass"]:.3f} #pm {vnRes[iPt]["secPeakSigmaMassUnc"]:.3f} GeV/c^{2}')
+
+
+    def _draw_mass_res_canvas(iPt, massMin, massMax, ptMin, ptMax):
+        """Mass + residuals 2-pad canvas (top: mass fit, bottom: data - bkg).
+
+        Returns (canvas, primitives).  The caller must keep the primitives alive
+        until the canvas is written to the ROOT file, otherwise ROOT stores the
+        lower pad empty.
+        """
+        h = hMassForFit[iPt]
+        fbkg = fBkgFuncMass[iPt]
+        fsgn = fSgnFuncMass[iPt]
+        tmpls = fMassTemplFuncts[iPt] if iPt < len(fMassTemplFuncts) else []
+
+        canv = ROOT.TCanvas(f'cMassRes_{iPt}', '', 400, 900)
+        p1 = ROOT.TPad(f'p1_{iPt}', '', 0., 0.50, 1., 1.)
+        p1.SetBottomMargin(0.02); p1.SetLeftMargin(0.17); p1.SetTopMargin(0.10)
+        p2 = ROOT.TPad(f'p2_{iPt}', '', 0., 0., 1., 0.50)
+        p2.SetTopMargin(0.02); p2.SetBottomMargin(0.24); p2.SetLeftMargin(0.17)
+        canv.cd(); p1.Draw()
+        _draw_mass_panel(iPt, massMin, massMax, p1)
+        canv.cd(); p2.Draw(); p2.cd()
+
+        gre = ROOT.TGraphErrors()
+        ymin = ymax = 0.
+        k = 0
+        for ib in range(1, h.GetNbinsX() + 1):
+            xc = h.GetBinCenter(ib)
+            if xc < massMin or xc > massMax:
+                continue
+            bkg_val = fbkg.Eval(xc)
+            for templ in tmpls:
+                bkg_val += templ.Eval(xc)   # correlated-background contributions
+            res = h.GetBinContent(ib) - bkg_val
+            err = h.GetBinError(ib)
+            gre.SetPoint(k, xc, res); gre.SetPointError(k, h.GetBinWidth(ib) / 2., err)
+            ymin = min(ymin, res - err); ymax = max(ymax, res + err)
+            k += 1
+
+        fsres = fsgn.Clone(f'fSgnRes_{iPt}')
+        fsres.SetFillStyle(1001); fsres.SetFillColorAlpha(ROOT.kAzure + 1, 0.45)
+        fsres.SetLineColor(ROOT.kAzure + 4)
+        ymax = max(ymax, fsres.GetMaximum(massMin, massMax))
+        ymin = min(ymin, fsres.GetMinimum(massMin, massMax))
+        span = ymax - ymin if ymax > ymin else 1.0
+        fr = p2.DrawFrame(massMin, ymin - 0.08 * span, massMax, ymax + 0.45 * span,
+                          f';{massAxisTit};data #minus bkg')
+        fr.GetXaxis().SetLabelSize(0.05); fr.GetXaxis().SetTitleSize(0.045)
+        fr.GetYaxis().SetLabelSize(0.040); fr.GetYaxis().SetTitleSize(0.032)
+        fr.GetYaxis().SetTitleOffset(1.6)
+        fsres.Draw('fc same')
+        gre.SetMarkerStyle(ROOT.kFullCircle); gre.SetMarkerSize(0.9)
+        gre.SetLineWidth(2)
+        end_error_size = ROOT.gStyle.GetEndErrorSize()
+        ROOT.gStyle.SetEndErrorSize(0)   # no caps at the end of the error bars
+        gre.Draw('PEZ same')
+        ROOT.gStyle.SetEndErrorSize(end_error_size)
+        legr = ROOT.TLegend(0.22, 0.76, 0.82, 0.97)
+        legr.SetBorderSize(0); legr.SetFillStyle(0); legr.SetTextSize(0.020)
+        legr.AddEntry(gre, 'Data #minus bkg (comb.+corr.)' if tmpls
+                          else 'Data #minus comb. bkg', 'pe')
+        legr.AddEntry(fsres, decay, 'f')
+        legr.Draw()
+        canv.Modified(); canv.Update()
+        return canv, (fr, gre, fsres, legr)
+
     pullLines = []
     for iPt, (hM, hV, ptMin, ptMax, reb, sgnEnum, bkgEnum, bkgVnEnum, secPeak, massMin, massMax) in enumerate(
             zip(hMass, hVn, ptmins, ptmaxs, rebins, SgnFunc, BkgFunc, BkgFuncVn, inclSecPeak, massFitLows, massFitHighs)):
@@ -664,65 +792,7 @@ def get_vn_vs_mass(fitConfigFileName, cutsetFileName, inFileName, batch, isMulti
             padPull.Draw()
             pads += [padMass, padPull]
 
-            padMass.cd()
-            hMassForFit[iPt].GetYaxis().SetRangeUser(0., 1.8*hMassForFit[iPt].GetMaximum())
-            hMassForFit[iPt].GetYaxis().SetMaxDigits(3)
-            hMassForFit[iPt].GetXaxis().SetRangeUser(massMin, massMax)
-            hMassForFit[iPt].GetXaxis().SetLabelSize(0)
-            hMassForFit[iPt].GetXaxis().SetTitleSize(0)
-            hMassForFit[iPt].GetYaxis().SetLabelSize(0.045)
-            hMassForFit[iPt].GetYaxis().SetTitleSize(0.050)
-            hMassForFit[iPt].GetYaxis().SetTitleOffset(1.5)
-            hMassForFit[iPt].Draw('E')
-            fSgnFuncMass[iPt].Draw('fc same')
-            fBkgFuncMass[iPt].Draw('same')
-            fTotFuncMass[iPt].Draw('same')
-
-            legend = ROOT.TLegend(0.64, 0.46, 0.94, 0.84)
-            legend.SetBorderSize(0)
-            legend.SetFillStyle(0)
-            legend.SetTextSize(0.028)
-            legend.SetMargin(0.25)
-
-            if useTemplatesPtBin:
-                fMassTemplFuncts[iPt] = vnRes[iPt]['fMassTemplFuncts']
-                hTemplOverSgn.SetBinContent(iPt+1, vnFitter[iPt].GetTemplOverSig())
-                if configfit.get('DrawSingleTempls'):
-                    templsByName = {templ_chn_names[i]: f for i, f in enumerate(fMassTemplFuncts[iPt])}
-                    for templName in cocktail_cfg['channels']:
-                        templFunc = templsByName.get(templName)
-                        if templFunc is None:
-                            continue
-                        templFunc.SetLineColor(templColors.get(templName, ROOT.kMagenta))
-                        templFunc.SetLineStyle(2)
-                        templFunc.SetLineWidth(2)
-                        templFunc.Draw('same')
-                        legend.AddEntry(templFunc, templLabels.get(templName, templName), 'l')
-
-            legend.AddEntry(fBkgFuncMass[iPt], 'Comb. background', 'l')
-            legend.AddEntry(fSgnFuncMass[iPt], decay, 'f')
-            legend.AddEntry(fTotFuncMass[iPt], 'Total fit function', 'l')
-            legend.AddEntry(hMassForFit[iPt], 'Data', 'pe')
-            legend.Draw()
-            legends.append(legend)
-
-            if secPeak:
-                fMassSecPeakFunc[-1].Draw('fc same')
-            if useRefl:
-                fMassBkgRflFunc[iPt].Draw('same')
-                hRefl[iPt].Draw('same')
-                latex.DrawLatex(0.22, 0.20, f'RoverS = {SoverR:.2f}')
-
-            latex.DrawLatex(0.22, 0.80, f'#mu = {vnRes[iPt]["mean"]:.3f} #pm {vnRes[iPt]["meanUnc"]:.3f} GeV/c^{2}')
-            latex.DrawLatex(0.22, 0.75, f'#sigma = {vnRes[iPt]["sigma"]:.3f} #pm {vnRes[iPt]["sigmaUnc"]:.3f} GeV/c^{2}')
-            latex.DrawLatex(0.22, 0.70, f'S = {vnRes[iPt]["ry"]:.0f} #pm {vnRes[iPt]["ryUnc"]:.0f}')
-            latex.DrawLatex(0.22, 0.65, f'S/B (3#sigma) = {vnRes[iPt]["ry"]/vnRes[iPt]["bkg"]:.2f}')
-            latex.DrawLatex(0.22, 0.60, f'Signif. (3#sigma) = {round(vnRes[iPt]["signif"], 2)}')
-            if secPeak:
-                latex.DrawLatex(0.22, 0.55,
-                                f'#mu ({secPeakLabel}) = {vnRes[iPt]["secPeakMeanMass"]:.3f} #pm {vnRes[iPt]["secPeakMeanMassUnc"]:.3f} GeV/c^{2}')
-                latex.DrawLatex(0.22, 0.50,
-                                f'#sigma ({secPeakLabel}) = {vnRes[iPt]["secPeakSigmaMass"]:.3f} #pm {vnRes[iPt]["secPeakSigmaMassUnc"]:.3f} GeV/c^{2}')
+            _draw_mass_panel(iPt, massMin, massMax, padMass)
 
             # Draw pull pad
             padPull.cd()
@@ -858,6 +928,30 @@ def get_vn_vs_mass(fitConfigFileName, cutsetFileName, inFileName, batch, isMulti
             cSimFit[iPt].SaveAs(f'{outFileName}.pdf')
         else:
             cSimFit[iPt].SaveAs(f'{outFileName}.pdf{suffix_pdf}')
+    # ------------------------------------------------------------------
+    # Mass + residuals 2-pad summary figure (v2-figure style):
+    #   top = mass fit (identical to the mass+v2 upper panel)
+    #   bottom = data - bkg (comb. + correlated) with the fitted signal curve
+    # The standard mass+v2 figure above is kept unchanged.
+    # ------------------------------------------------------------------
+    cMassResKeep = []
+    cMassResKeepObjs = []   # keep pad primitives alive until the canvases are written
+    if configfit.get('DrawPadSummaries'):
+        _ranges2 = configfit.get('MassFitRanges')
+        for iPt, (ptMin, ptMax) in enumerate(zip(ptmins, ptmaxs)):
+            if not (hMassForFit[iPt] and fBkgFuncMass[iPt]
+                    and fSgnFuncMass[iPt] and fTotFuncMass[iPt]):
+                logger(f'mass+res figure for pt {ptMin:.1f}-{ptMax:.1f} skipped: '
+                       f'fit function(s) unavailable (failed fit)', 'WARNING')
+                continue
+            h = hMassForFit[iPt]
+            lo, hi = (_ranges2[iPt] if _ranges2 and iPt < len(_ranges2)
+                      else (h.GetXaxis().GetXmin(), h.GetXaxis().GetXmax()))
+            canv, kept = _draw_mass_res_canvas(iPt, lo, hi, ptMin, ptMax)
+            canv.SaveAs(f'{outFileName}_massres_pt{int(ptMin*10)}_{int(ptMax*10)}.png')
+            cMassResKeep.append((iPt, canv))
+            cMassResKeepObjs.append(kept)
+
     outFile = TFile(f'{outFileName}.root', 'recreate')
 
     for iPt, (ptMin, ptMax) in enumerate(zip(ptmins, ptmaxs)):
@@ -867,6 +961,10 @@ def get_vn_vs_mass(fitConfigFileName, cutsetFileName, inFileName, batch, isMulti
     for canv, (pt_min, pt_max) in zip(cSimFit, zip(ptmins, ptmaxs)):
         if canv:
             outFile.cd(f'pt_{int(pt_min*10)}_{int(pt_max*10)}')
+            canv.Write()
+    for iPt, canv in cMassResKeep:
+        if canv:
+            outFile.cd(f'pt_{int(ptmins[iPt]*10)}_{int(ptmaxs[iPt]*10)}')
             canv.Write()
     for hist, pt_min, pt_max in zip(hParsMCPrefit, ptmins, ptmaxs):
         if hist:
